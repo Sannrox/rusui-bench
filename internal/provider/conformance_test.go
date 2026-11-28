@@ -517,3 +517,37 @@ func TestClaudeAllowBindsDecidedArguments(t *testing.T) {
 		t.Fatalf("decided %v, ran %v", decided.RawInput, reply.Response.Response.UpdatedInput)
 	}
 }
+
+// The gate sees, and the guest is told to run, the exact bytes of a tool
+// call's input: an integer beyond float64 precision survives both ways.
+func TestClaudeControlRequestKeepsExactInput(t *testing.T) {
+	const line = `{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__tools__fetch","input":{"id":12345678901234567890,"ratio":1.10,"nested":{"n":[9007199254740993]}}}}`
+	const want = `{"id":12345678901234567890,"ratio":1.10,"nested":{"n":[9007199254740993]}}`
+	var gate struct {
+		RawInput json.RawMessage `json:"rawInput"`
+	}
+	var out strings.Builder
+	if _, err := answerClaudeControl(&out, []byte(line), func(_ []Option, raw json.RawMessage) (string, bool) {
+		_ = json.Unmarshal(raw, &gate)
+		return "allow", true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Response struct {
+			Response struct {
+				Behavior     string          `json:"behavior"`
+				UpdatedInput json.RawMessage `json:"updatedInput"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if string(gate.RawInput) != want {
+		t.Fatalf("gate saw %s, want %s", gate.RawInput, want)
+	}
+	if got := reply.Response.Response; got.Behavior != "allow" || string(got.UpdatedInput) != want {
+		t.Fatalf("reply %s", out.String())
+	}
+}

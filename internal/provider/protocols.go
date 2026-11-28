@@ -490,12 +490,22 @@ func answerClaudeControl(w io.Writer, line []byte, decide Decide) (Event, error)
 	var req struct {
 		RequestID string `json:"request_id"`
 		Request   struct {
-			Subtype  string         `json:"subtype"`
-			ToolName string         `json:"tool_name"`
-			Input    map[string]any `json:"input"`
+			Subtype  string          `json:"subtype"`
+			ToolName string          `json:"tool_name"`
+			Input    json.RawMessage `json:"input"`
 		} `json:"request"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
+		return Event{}, err
+	}
+	// The input stays raw: the operator sees, and the guest runs, the bytes
+	// it sent. A decoded map would round large integers through float64.
+	input := req.Request.Input
+	if len(input) == 0 || string(input) == "null" {
+		input = json.RawMessage(`{}`)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(input, &fields); err != nil {
 		return Event{}, err
 	}
 	allow := false
@@ -509,8 +519,8 @@ func answerClaudeControl(w io.Writer, line []byte, decide Decide) (Event, error)
 		if !ok {
 			kind = "other"
 		}
-		call := map[string]any{"title": req.Request.ToolName, "toolName": req.Request.ToolName, "kind": kind, "rawInput": req.Request.Input}
-		if cmd, ok := req.Request.Input["command"].(string); ok {
+		call := map[string]any{"title": req.Request.ToolName, "toolName": req.Request.ToolName, "kind": kind, "rawInput": input}
+		if cmd, ok := fields["command"].(string); ok {
 			call["command"] = cmd
 		}
 		raw, _ := json.Marshal(call)
@@ -518,7 +528,7 @@ func answerClaudeControl(w io.Writer, line []byte, decide Decide) (Event, error)
 	}
 	optionID := "deny"
 	if allow {
-		decision = map[string]any{"behavior": "allow", "updatedInput": req.Request.Input}
+		decision = map[string]any{"behavior": "allow", "updatedInput": input}
 		optionID = "allow"
 	}
 	err := writeJSON(w, map[string]any{
