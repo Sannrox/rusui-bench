@@ -1,11 +1,15 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sannrox/rusui/internal/engine"
+	"github.com/sannrox/rusui/internal/gh"
 	"github.com/sannrox/rusui/internal/policy"
 	"github.com/sannrox/rusui/internal/snapshot"
 	"github.com/sannrox/rusui/internal/store"
@@ -73,6 +77,59 @@ func TestCatchUpAdvisoryBatchSkipsPullsWithUnknownBase(t *testing.T) {
 	got := engine.CatchUpAdvisoryBatch(open, pol)
 	if len(got) != 2 || got[0].Item != 3 || got[1].Item != 4 {
 		t.Fatalf("batch %+v", got)
+	}
+}
+
+// The live client lists issues without draft or base; CatchUpConfigured
+// over that thin list must still queue the eligible issues rather than
+// spend the cap on drafts and other-base pull requests (#386).
+func TestCatchUpConfiguredThinListQueuesEligibleItems(t *testing.T) {
+	h := setup(t)
+	pr := map[string]string{"url": "https://example/pulls"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/example/test-repo", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"default_branch": "main"})
+	})
+	mux.HandleFunc("/repos/example/test-repo/issues", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"number": 1, "state": "open", "created_at": "2026-01-01T00:00:00Z", "pull_request": pr},
+			{"number": 2, "state": "open", "created_at": "2026-01-02T00:00:00Z", "pull_request": pr},
+			{"number": 3, "state": "open", "created_at": "2026-01-03T00:00:00Z", "pull_request": pr},
+			{"number": 4, "state": "open", "created_at": "2026-01-04T00:00:00Z"},
+			{"number": 5, "state": "open", "created_at": "2026-01-05T00:00:00Z"},
+		})
+	})
+	mux.HandleFunc("/repos/example/test-repo/pulls", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"number": 1, "draft": true, "base": map[string]string{"ref": "main"}},
+			{"number": 2, "draft": true, "base": map[string]string{"ref": "main"}},
+			{"number": 3, "draft": false, "base": map[string]string{"ref": "release-1"}},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	api := gh.NewAPI("tok", nil)
+	api.BaseURL = srv.URL
+	h.e.GitHub = api
+
+	if err := h.e.CatchUpConfigured(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.st.DB.Query(`SELECT item FROM refresh_requests ORDER BY item`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var queued []int
+	for rows.Next() {
+		var n int
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		queued = append(queued, n)
+	}
+	if len(queued) != 2 || queued[0] != 4 || queued[1] != 5 {
+		t.Fatalf("queued %v want [4 5]", queued)
 	}
 }
 
