@@ -226,6 +226,9 @@ func answerCodexRequest(w io.Writer, msg map[string]any, decide Decide) (Event, 
 		err := writeJSON(w, map[string]any{"id": msg["id"], "result": map[string]any{"permissions": map[string]any{}, "scope": "turn"}})
 		return Event{Kind: "permission", OptionID: "deny", Body: "deny"}, err
 	}
+	if method == "mcpServer/elicitation/request" {
+		return answerCodexElicitation(w, msg["id"], params, decide)
+	}
 	if method != "item/commandExecution/requestApproval" && method != "item/fileChange/requestApproval" {
 		return Event{}, fmt.Errorf("provider: unsupported codex request %q", method)
 	}
@@ -244,6 +247,29 @@ func answerCodexRequest(w io.Writer, msg map[string]any, decide Decide) (Event, 
 	}
 	err := writeJSON(w, map[string]any{"id": msg["id"], "result": map[string]string{"decision": decision}})
 	return Event{Kind: "permission", OptionID: decision, Body: decision}, err
+}
+
+// answerCodexElicitation answers an app-server elicitation. Only the
+// per-call approval Codex asks before a tool-server call is decided; it
+// binds the server, tool name and arguments the request carries. Every
+// other elicitation, and an approval whose tool or arguments are missing or
+// malformed (Codex omits tool_params for an empty-argument call), is
+// declined without asking. Accept never carries a persist scope.
+func answerCodexElicitation(w io.Writer, id any, params map[string]any, decide Decide) (Event, error) {
+	action := "decline"
+	meta, _ := params["_meta"].(map[string]any)
+	server, _ := params["serverName"].(string)
+	tool, _ := meta["tool_name"].(string)
+	input, hasInput := meta["tool_params"].(map[string]any)
+	if meta["codex_approval_kind"] == "mcp_tool_call" && decide != nil && server != "" && tool != "" && hasInput {
+		name := "mcp__" + server + "__" + tool
+		raw, _ := json.Marshal(map[string]any{"toolName": name, "title": name, "kind": "other", "rawInput": input})
+		if option, allow := decide([]Option{{ID: "accept"}, {ID: "decline"}}, raw); allow && option == "accept" {
+			action = "accept"
+		}
+	}
+	err := writeJSON(w, map[string]any{"id": id, "result": map[string]any{"action": action, "content": nil, "_meta": nil}})
+	return Event{Kind: "permission", OptionID: action, Body: action}, err
 }
 
 func readProviderLoop(r *bufio.Reader, w io.Writer, cursor string, decide Decide, kind string, observe func(Event)) (Result, error) {

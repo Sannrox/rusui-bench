@@ -479,14 +479,18 @@ guest connects to: `name` (`^[a-z0-9][a-z0-9_-]{0,31}$`, not `gateway`)
 and an `http` or `https` `url` without userinfo. No plane credential is
 sent to them. Every call to a listed server is a `tool` permission
 request: a rule decides it or it waits for an operator approval, and an
-allow covers that call's arguments only. The native Codex guest cannot ask
-per call, so it is never sent tool servers.
+allow covers that call's arguments only. The native Codex guest gets every
+listed server with its tool approval mode set to `prompt`, so Codex asks
+before each call; the request carries the tool name and arguments the
+decision binds. Any other Codex elicitation, and an approval request whose
+tool name or arguments cannot be read (Codex omits the arguments of an
+empty-argument call), is declined and recorded, and the turn continues.
 
 Defaults `mcp_gateway` turns on gateway mode (off when omitted). Every
-session, except on the native Codex guest, then sees one MCP server,
-`gateway`, at that URL, and the guest authenticates with its short-lived
-turn credential. The native Claude guest references it as
-`RUSUI_TURN_TOKEN` rather than receiving the value in argv or a file.
+session then sees one MCP server, `gateway`, at that URL, and the guest
+authenticates with its short-lived turn credential. The native Claude and
+Codex guests reference it as `RUSUI_TURN_TOKEN` rather than receiving the
+value in argv or a file.
 Third-party tool credentials stay in the gateway. A project that still
 names `mcp_servers` is a policy load error, and the runner refuses any
 assignment naming a direct server before the guest starts.

@@ -56,14 +56,39 @@ func acpMCPServers(a *Assignment, servers []MCPServer) []any {
 }
 
 // mcpArgv adds the servers to a native guest's command line. The credential
-// is referenced by environment variable name only. Only Claude gets them:
-// its can_use_tool request puts every tool-server call through the
-// permission fence. The pinned Codex app-server protocol has no per-call
-// approval for tool-server calls, so Codex is never sent servers (#684).
+// is referenced by environment variable name only. Claude and Codex get
+// them: Claude's can_use_tool request and Codex's tool-call elicitation put
+// every tool-server call through the permission fence.
 func mcpArgv(a *Assignment, argv []string, servers []MCPServer) []string {
-	if len(servers) == 0 || a.Guest != guest.KindClaude {
+	if len(servers) == 0 {
 		return argv
 	}
+	switch a.Guest {
+	case guest.KindClaude:
+		return claudeMCPArgv(a, argv, servers)
+	case guest.KindCodex:
+		return codexMCPArgv(a, argv, servers)
+	}
+	return argv
+}
+
+// codexMCPArgv writes each server as a Codex config override. The approval
+// mode is server-wide and no per-tool override is written, so every call to
+// every listed tool asks the plane first. Server names match
+// ^[a-z0-9][a-z0-9_-]{0,31}$, so they are valid bare TOML keys.
+func codexMCPArgv(a *Assignment, argv []string, servers []MCPServer) []string {
+	for _, s := range servers {
+		prefix := "mcp_servers." + s.Name + "."
+		url, _ := json.Marshal(s.URL)
+		argv = append(argv, "-c", prefix+"url="+string(url), "-c", prefix+`default_tools_approval_mode="prompt"`)
+		if a.authenticated(s) {
+			argv = append(argv, "-c", prefix+`bearer_token_env_var="`+turnTokenEnv+`"`)
+		}
+	}
+	return argv
+}
+
+func claudeMCPArgv(a *Assignment, argv []string, servers []MCPServer) []string {
 	type entry struct {
 		Type    string            `json:"type"`
 		URL     string            `json:"url"`

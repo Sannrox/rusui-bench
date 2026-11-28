@@ -54,13 +54,34 @@ func TestNativeGatewayArgvReferencesCredentialByName(t *testing.T) {
 	}
 }
 
-// Codex has no per-call approval for tool-server calls, so a listed server
-// would bypass the permission fence: it is never sent one (#684).
-func TestCodexIsNeverSentToolServers(t *testing.T) {
+// Codex asks per call for a server whose approval mode is prompt, so its
+// servers are written as config overrides with that mode and no per-tool
+// override.
+func TestCodexToolServersPromptPerCall(t *testing.T) {
 	a := gatewayAssignment(guest.KindCodex)
 	a.MCPGateway = ""
 	a.MCPServers = append(a.MCPServers, MCPServer{Name: "docs", URL: "https://tools.example/mcp"})
-	if argv := mcpArgv(a, []string{"codex"}, a.MCPServers); !slices.Equal(argv, []string{"codex"}) {
-		t.Fatalf("codex argv %v", argv)
+	got := mcpArgv(a, []string{"codex"}, a.MCPServers)
+	want := []string{"codex",
+		"-c", `mcp_servers.gateway.url="https://gateway.example/mcp"`, "-c", `mcp_servers.gateway.default_tools_approval_mode="prompt"`,
+		"-c", `mcp_servers.docs.url="https://tools.example/mcp"`, "-c", `mcp_servers.docs.default_tools_approval_mode="prompt"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("codex argv %q", got)
+	}
+}
+
+func TestCodexGatewayArgvReferencesCredentialByName(t *testing.T) {
+	a := gatewayAssignment(guest.KindCodex)
+	argv := mcpArgv(a, []string{"codex"}, a.MCPServers)
+	joined := strings.Join(argv, " ")
+	if strings.Contains(joined, a.GuestGrant) || !slices.Contains(argv, `mcp_servers.gateway.bearer_token_env_var="`+turnTokenEnv+`"`) {
+		t.Fatalf("codex argv %q", argv)
+	}
+	if strings.Contains(joined, ".tools.") || strings.Count(joined, "default_tools_approval_mode") != 1 {
+		t.Fatalf("codex argv %q", argv)
+	}
+	if got := mcpArgv(a, []string{"codex"}, nil); !slices.Equal(got, []string{"codex"}) {
+		t.Fatalf("no servers changed argv %q", got)
 	}
 }
